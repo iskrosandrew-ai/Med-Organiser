@@ -177,6 +177,11 @@ def build_login_view() -> html.Div:
 def build_main_shell(user_name: str, active_tab: str) -> html.Div:
     """Render the authenticated application shell with header and top tabs."""
     greeting = f"أهلاً {user_name}" if user_name else "متابعة العائلة"
+    initial_content = (
+        build_medicines_tab(None, None)
+        if active_tab == "medicines"
+        else build_calendar_tab(date.today().isoformat(), 0)
+    )
     return html.Div(
         className="app-shell",
         children=[
@@ -220,7 +225,11 @@ def build_main_shell(user_name: str, active_tab: str) -> html.Div:
                     ),
                 ],
             ),
-            html.Main(id="tab-content-container", className="main-content"),
+            html.Main(
+                id="tab-content-container",
+                className="main-content",
+                children=initial_content,
+            ),
         ],
     )
 
@@ -278,7 +287,7 @@ def build_calendar_tab(selected_date_str: str, week_offset: int) -> html.Div:
                     html.P("لا توجد أدوية مضافة بعد.", className="empty-text"),
                     html.Button(
                         "إضافة دواء الآن",
-                        id="goto-medicines-btn",
+                        id={"type": "goto-medicines-btn", "idx": 0},
                         n_clicks=0,
                         className="btn btn-primary",
                     ),
@@ -462,6 +471,14 @@ def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) 
     form_title = f"تعديل الدواء: {editing_med['name']}" if editing_med else "إضافة دواء جديد"
 
     medicines = db.list_medicines(active_only=True)
+    db_warning = (
+        html.Div(
+            "⚠️ تنبيه: لم يتم ربط متغيرات Supabase على Vercel بعد (يتم الحفظ مؤقتاً فقط). تأكد من إضافة SUPABASE_URL و SUPABASE_KEY ثم عمل Redeploy.",
+            className="error-msg",
+        )
+        if (os.getenv("VERCEL") and not db.use_supabase())
+        else None
+    )
     med_cards = []
     if not medicines:
         med_cards.append(
@@ -493,7 +510,7 @@ def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) 
                         ),
                         html.Button(
                             "إلغاء",
-                            id="med-delete-cancel-btn",
+                            id={"type": "med-delete-cancel-btn", "id": med["id"]},
                             n_clicks=0,
                             className="btn btn-secondary btn-sm",
                         ),
@@ -549,6 +566,7 @@ def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) 
             html.Div(
                 className="form-card",
                 children=[
+                    db_warning,
                     html.H2(form_title, className="section-title"),
                     html.Div(
                         className="form-group",
@@ -685,9 +703,8 @@ def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) 
                                 id="med-cancel-edit-btn",
                                 n_clicks=0,
                                 className="btn btn-secondary",
-                            )
-                            if editing_med
-                            else None,
+                                style={"display": "inline-block" if editing_med else "none"},
+                            ),
                         ],
                     ),
                 ],
@@ -815,12 +832,12 @@ def switch_top_tab(_cal_clicks, _med_clicks):
 
 @dash_app.callback(
     Output("active-tab-store", "data", allow_duplicate=True),
-    Input("goto-medicines-btn", "n_clicks"),
+    Input({"type": "goto-medicines-btn", "idx": ALL}, "n_clicks"),
     prevent_initial_call=True,
 )
-def goto_medicines_from_empty(n_clicks):
+def goto_medicines_from_empty(n_clicks_list):
     """Jump to the Medicines tab from the empty-state button."""
-    if n_clicks:
+    if n_clicks_list and any(c for c in n_clicks_list if c):
         return "medicines"
     return no_update
 
@@ -839,7 +856,7 @@ def goto_medicines_from_empty(n_clicks):
     Input("edit-med-id-store", "data"),
     Input("delete-confirm-id-store", "data"),
     Input("auto-refresh-interval", "n_intervals"),
-    State("auth-store", "data"),
+    Input("auth-store", "data"),
 )
 def render_active_tab(
     active_tab,
@@ -1133,7 +1150,7 @@ def handle_save_medicine(
     Input({"type": "med-edit-btn", "id": ALL}, "n_clicks"),
     Input({"type": "med-delete-btn", "id": ALL}, "n_clicks"),
     Input({"type": "med-delete-confirm-btn", "id": ALL}, "n_clicks"),
-    Input("med-delete-cancel-btn", "n_clicks"),
+    Input({"type": "med-delete-cancel-btn", "id": ALL}, "n_clicks"),
     State("refresh-trigger", "data"),
     prevent_initial_call=True,
 )
@@ -1141,18 +1158,18 @@ def handle_medicine_card_actions(
     edit_clicks,
     del_clicks,
     confirm_clicks,
-    _cancel_del,
+    cancel_del_clicks,
     current_refresh,
 ):
     """Handle Edit, Delete, Confirm Delete, and Cancel Delete on medicine cards."""
     triggered = ctx.triggered_id
 
-    if triggered == "med-delete-cancel-btn":
-        return no_update, None, no_update
-
     if isinstance(triggered, dict):
         action_type = triggered.get("type")
         med_id = int(triggered["id"])
+
+        if action_type == "med-delete-cancel-btn" and any(c for c in (cancel_del_clicks or []) if c):
+            return no_update, None, no_update
 
         if action_type == "med-edit-btn" and any(c for c in (edit_clicks or []) if c):
             return med_id, None, no_update

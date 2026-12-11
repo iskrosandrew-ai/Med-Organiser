@@ -48,3 +48,10 @@ CREATE INDEX IF NOT EXISTS idx_dose_logs_date ON public.dose_logs (dose_date);
 ALTER TABLE public.family_accounts DISABLE ROW LEVEL SECURITY;
 ALTER TABLE public.medicines DISABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dose_logs DISABLE ROW LEVEL SECURITY;
+
+-- Grant table and sequence access to anon/authenticated roles
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT ALL ON TABLE public.family_accounts TO anon, authenticated;
+GRANT ALL ON TABLE public.medicines TO anon, authenticated;
+GRANT ALL ON TABLE public.dose_logs TO anon, authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
