@@ -904,7 +904,6 @@ def goto_medicines_from_empty(n_clicks_list):
     Input("refresh-trigger", "data"),
     Input("edit-med-id-store", "data"),
     Input("delete-confirm-id-store", "data"),
-    Input("auto-refresh-interval", "n_intervals"),   # ← this is the problem
     Input("auth-store", "data"),
 )
 def render_active_tab(
@@ -914,7 +913,6 @@ def render_active_tab(
     _refresh,
     edit_med_id,
     delete_confirm_id,
-    _interval,          # ← this parameter also
     auth_data,
 ):
     """Render the currently selected tab content."""
