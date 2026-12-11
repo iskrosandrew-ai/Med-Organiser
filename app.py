@@ -78,7 +78,7 @@ def format_schedule_summary(med: dict) -> str:
     return f"{len(med['times'])} أوقات محددة يومياً"
 
 
-app = Dash(
+dash_app = Dash(
     __name__,
     assets_folder=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"),
     suppress_callback_exceptions=True,
@@ -91,10 +91,11 @@ app = Dash(
         {"name": "theme-color", "content": "#1f6f66"},
     ],
 )
-server = app.server
+server = dash_app.server
+app = server
 server.secret_key = SECRET_KEY
 
-app.index_string = """<!DOCTYPE html>
+dash_app.index_string = """<!DOCTYPE html>
 <html lang="ar" dir="rtl">
     <head>
         {%metas%}
@@ -697,7 +698,7 @@ def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) 
     )
 
 
-app.layout = html.Div(
+dash_app.layout = html.Div(
     children=[
         dcc.Store(id="auth-store", storage_type="local"),
         dcc.Store(id="selected-date-store", storage_type="memory", data=date.today().isoformat()),
@@ -754,7 +755,7 @@ app.layout = html.Div(
 # ---------------------------------------------------------------------------
 
 
-@app.callback(
+@dash_app.callback(
     Output("app-root", "children"),
     Input("auth-store", "data"),
     Input("active-tab-store", "data"),
@@ -766,7 +767,7 @@ def render_root(auth_data, active_tab):
     return build_main_shell(auth_data.get("user_name", ""), active_tab or "calendar")
 
 
-@app.callback(
+@dash_app.callback(
     Output("auth-store", "data"),
     Output("login-error-msg", "children"),
     Input("login-submit-btn", "n_clicks"),
@@ -784,7 +785,7 @@ def handle_login(_clicks, _pw_sub, _name_sub, password, user_name):
     return {"authenticated": True, "user_name": clean_name}, ""
 
 
-@app.callback(
+@dash_app.callback(
     Output("auth-store", "data", allow_duplicate=True),
     Input("logout-btn", "n_clicks"),
     prevent_initial_call=True,
@@ -796,7 +797,7 @@ def handle_logout(n_clicks):
     return {"authenticated": False, "user_name": ""}
 
 
-@app.callback(
+@dash_app.callback(
     Output("active-tab-store", "data"),
     Input("tab-btn-calendar", "n_clicks"),
     Input("tab-btn-medicines", "n_clicks"),
@@ -812,7 +813,7 @@ def switch_top_tab(_cal_clicks, _med_clicks):
     return no_update
 
 
-@app.callback(
+@dash_app.callback(
     Output("active-tab-store", "data", allow_duplicate=True),
     Input("goto-medicines-btn", "n_clicks"),
     prevent_initial_call=True,
@@ -829,7 +830,7 @@ def goto_medicines_from_empty(n_clicks):
 # ---------------------------------------------------------------------------
 
 
-@app.callback(
+@dash_app.callback(
     Output("tab-content-container", "children"),
     Input("active-tab-store", "data"),
     Input("selected-date-store", "data"),
@@ -863,7 +864,7 @@ def render_active_tab(
 # ---------------------------------------------------------------------------
 
 
-@app.callback(
+@dash_app.callback(
     Output("selected-date-store", "data"),
     Output("week-offset-store", "data"),
     Input({"type": "day-pill-btn", "date": ALL}, "n_clicks"),
@@ -896,7 +897,7 @@ def handle_calendar_navigation(
     return no_update, no_update
 
 
-@app.callback(
+@dash_app.callback(
     Output("refresh-trigger", "data"),
     Input({"type": "dose-check-btn", "payload": ALL}, "n_clicks"),
     State("auth-store", "data"),
@@ -930,7 +931,7 @@ def handle_dose_check(n_clicks_list, auth_data, current_refresh):
 # ---------------------------------------------------------------------------
 
 
-@app.callback(
+@dash_app.callback(
     Output("note-modal-backdrop", "style"),
     Output("note-modal-target", "data"),
     Output("note-modal-subtitle", "children"),
@@ -991,7 +992,7 @@ def handle_note_modal(
 # ---------------------------------------------------------------------------
 
 
-@app.callback(
+@dash_app.callback(
     Output("interval-fields-wrap", "style"),
     Output("specific-fields-wrap", "style"),
     Output("med-times-preview", "children"),
@@ -1031,7 +1032,7 @@ def update_schedule_preview(mode, tpd, interval_h, start_time, specific_raw):
     return interval_style, specific_style, preview
 
 
-@app.callback(
+@dash_app.callback(
     Output("med-form-feedback", "children"),
     Output("edit-med-id-store", "data"),
     Output("refresh-trigger", "data", allow_duplicate=True),
@@ -1125,7 +1126,7 @@ def handle_save_medicine(
     )
 
 
-@app.callback(
+@dash_app.callback(
     Output("edit-med-id-store", "data", allow_duplicate=True),
     Output("delete-confirm-id-store", "data"),
     Output("refresh-trigger", "data", allow_duplicate=True),
@@ -1167,4 +1168,4 @@ def handle_medicine_card_actions(
 
 
 if __name__ == "__main__":
-    app.run(debug=True, host="0.0.0.0", port=int(os.getenv("PORT", "8050")))
+    dash_app.run(debug=True, host="0.0.0.0", port=int(os.getenv("PORT", "8050")))

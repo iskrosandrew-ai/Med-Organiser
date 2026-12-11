@@ -110,10 +110,8 @@ class TestTetaHabibetna(unittest.TestCase):
         self.assertIn('dir="rtl"', html_body)
         self.assertIn("تيتا حبيبتنا", html_body)
 
-    def test_vercel_entrypoint_serves_app_and_assets(self):
-        from api.index import app as vercel_app
-
-        client = vercel_app.test_client()
+    def test_vercel_wsgi_app_serves_app_and_assets(self):
+        client = app_module.app.test_client()
         self.assertEqual(client.get("/").status_code, 200)
         self.assertEqual(client.get("/_dash-layout").status_code, 200)
         css_resp = client.get("/assets/styles.css")
