@@ -10,7 +10,11 @@ from datetime import datetime, timezone
 from typing import Any, Iterator
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_DB_PATH = os.path.join(BASE_DIR, "data", "teta_meds.db")
+DEFAULT_DB_PATH = (
+    "/tmp/teta_meds.db"
+    if os.getenv("VERCEL")
+    else os.path.join(BASE_DIR, "data", "teta_meds.db")
+)
 
 _supabase_client: Any = None
 

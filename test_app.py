@@ -17,6 +17,9 @@ import verses  # noqa: E402
 
 class TestTetaHabibetna(unittest.TestCase):
     def setUp(self):
+        os.environ["SUPABASE_URL"] = ""
+        os.environ["SUPABASE_KEY"] = ""
+        db.reset_supabase_client()
         if os.path.exists(os.environ["DATABASE_PATH"]):
             os.remove(os.environ["DATABASE_PATH"])
         db.init_db()
@@ -106,6 +109,16 @@ class TestTetaHabibetna(unittest.TestCase):
         self.assertIn('lang="ar"', html_body)
         self.assertIn('dir="rtl"', html_body)
         self.assertIn("تيتا حبيبتنا", html_body)
+
+    def test_vercel_entrypoint_serves_app_and_assets(self):
+        from api.index import app as vercel_app
+
+        client = vercel_app.test_client()
+        self.assertEqual(client.get("/").status_code, 200)
+        self.assertEqual(client.get("/_dash-layout").status_code, 200)
+        css_resp = client.get("/assets/styles.css")
+        self.assertEqual(css_resp.status_code, 200)
+        self.assertIn("direction: rtl", css_resp.get_data(as_text=True))
 
 
 if __name__ == "__main__":

@@ -80,6 +80,7 @@ def format_schedule_summary(med: dict) -> str:
 
 app = Dash(
     __name__,
+    assets_folder=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"),
     suppress_callback_exceptions=True,
     title="تيتا حبيبتنا",
     meta_tags=[
