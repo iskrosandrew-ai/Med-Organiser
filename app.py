@@ -1111,8 +1111,31 @@ def handle_save_medicine(
         )
 
     if edit_med_id:
-        db.update_medicine(
-            med_id=int(edit_med_id),
+        try:
+            db.update_medicine(
+                med_id=int(edit_med_id),
+                name=clean_name,
+                dosage_note=dosage or "",
+                schedule_type=mode,
+                times_per_day=tpd_val,
+                interval_hours=interval_val,
+                start_time=start_val,
+                times=times,
+            )
+        except Exception as exc:
+            return (
+                html.Span(f"تعذر حفظ التعديلات: {exc}", className="error-msg"),
+                no_update,
+                no_update,
+            )
+        return (
+            html.Span("تم حفظ تعديلات الدواء بنجاح ✓", className="success-msg"),
+            None,
+            (current_refresh or 0) + 1,
+        )
+
+    try:
+        db.add_medicine(
             name=clean_name,
             dosage_note=dosage or "",
             schedule_type=mode,
@@ -1121,21 +1144,12 @@ def handle_save_medicine(
             start_time=start_val,
             times=times,
         )
+    except Exception as exc:
         return (
-            html.Span("تم حفظ تعديلات الدواء بنجاح ✓", className="success-msg"),
-            None,
-            (current_refresh or 0) + 1,
+            html.Span(f"تعذر إضافة الدواء: {exc}", className="error-msg"),
+            no_update,
+            no_update,
         )
-
-    db.add_medicine(
-        name=clean_name,
-        dosage_note=dosage or "",
-        schedule_type=mode,
-        times_per_day=tpd_val,
-        interval_hours=interval_val,
-        start_time=start_val,
-        times=times,
-    )
     return (
         html.Span("تمت إضافة الدواء بنجاح ✓", className="success-msg"),
         None,
