@@ -91,6 +91,13 @@ class TestTetaHabibetna(unittest.TestCase):
         self.assertEqual(len(db.list_medicines()), 0)
         self.assertEqual(len(db.get_day_schedule(today_str)), 0)
 
+    def test_record_family_account(self):
+        db.record_family_account("أندرو")
+        db.record_family_account("أندرو")
+        with db.get_conn() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM family_accounts").fetchone()[0]
+        self.assertEqual(count, 1)
+
     def test_dash_server_serves_arabic_page(self):
         client = app_module.server.test_client()
         resp = client.get("/")

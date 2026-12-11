@@ -1,4 +1,4 @@
-"""SQLite persistence layer for تيتا حبيبتنا medication tracker."""
+"""Persistence layer for تيتا حبيبتنا (Supabase PostgreSQL with SQLite fallback)."""
 
 from __future__ import annotations
 
@@ -6,11 +6,44 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
-from typing import Iterator
+from datetime import datetime, timezone
+from typing import Any, Iterator
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "data", "teta_meds.db")
+
+_supabase_client: Any = None
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _local_now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def use_supabase() -> bool:
+    """Return True when Supabase credentials are configured in the environment."""
+    return bool(os.getenv("SUPABASE_URL", "").strip() and os.getenv("SUPABASE_KEY", "").strip())
+
+
+def get_supabase():
+    """Return a cached Supabase client instance."""
+    global _supabase_client
+    if _supabase_client is None:
+        from supabase import create_client
+
+        url = os.getenv("SUPABASE_URL", "").strip()
+        key = os.getenv("SUPABASE_KEY", "").strip()
+        _supabase_client = create_client(url, key)
+    return _supabase_client
+
+
+def reset_supabase_client() -> None:
+    """Reset the cached Supabase client (useful for tests or credential updates)."""
+    global _supabase_client
+    _supabase_client = None
 
 
 def get_db_path() -> str:
@@ -35,8 +68,20 @@ def get_conn() -> Iterator[sqlite3.Connection]:
 
 
 def init_db() -> None:
-    """Create database tables if they do not exist."""
+    """Initialize SQLite tables when running without Supabase."""
+    if use_supabase():
+        return
     with get_conn() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS family_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                display_name TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            );
+            """
+        )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS medicines (
@@ -113,15 +158,61 @@ def compute_interval_times(
 
 def parse_specific_times(raw_times: str) -> list[str]:
     """Parse comma-separated or whitespace-separated HH:MM times."""
-    tokens = [t.strip() for t in raw_times.replace("،", ",").replace("\n", ",").split(",") if t.strip()]
+    tokens = [
+        t.strip()
+        for t in raw_times.replace("،", ",").replace("\n", ",").split(",")
+        if t.strip()
+    ]
     if not tokens:
         raise ValueError("At least one time is required")
     normalized = {normalize_time_str(tok) for tok in tokens}
     return sorted(normalized)
 
 
+def record_family_account(display_name: str) -> None:
+    """Record or update a family member's account entry on sign-in."""
+    clean_name = display_name.strip()
+    if not clean_name:
+        return
+
+    if use_supabase():
+        sb = get_supabase()
+        now = _utc_now_iso()
+        sb.table("family_accounts").upsert(
+            {"display_name": clean_name, "last_seen_at": now},
+            on_conflict="display_name",
+        ).execute()
+        return
+
+    now = _local_now_iso()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO family_accounts (display_name, created_at, last_seen_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(display_name) DO UPDATE SET last_seen_at = excluded.last_seen_at
+            """,
+            (clean_name, now, now),
+        )
+
+
 def list_medicines(active_only: bool = True) -> list[dict]:
     """Return medicines ordered by name."""
+    if use_supabase():
+        sb = get_supabase()
+        query = sb.table("medicines").select("*")
+        if active_only:
+            query = query.eq("is_active", True)
+        res = query.order("name").execute()
+        rows = res.data or []
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["times"] = json.loads(item["times_json"])
+            result.append(item)
+        result.sort(key=lambda m: m["name"].lower())
+        return result
+
     query = "SELECT * FROM medicines"
     if active_only:
         query += " WHERE is_active = 1"
@@ -139,6 +230,16 @@ def list_medicines(active_only: bool = True) -> list[dict]:
 
 def get_medicine(med_id: int) -> dict | None:
     """Return a single medicine by ID, or None if not found."""
+    if use_supabase():
+        sb = get_supabase()
+        res = sb.table("medicines").select("*").eq("id", med_id).limit(1).execute()
+        rows = res.data or []
+        if not rows:
+            return None
+        item = dict(rows[0])
+        item["times"] = json.loads(item["times_json"])
+        return item
+
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM medicines WHERE id = ?", (med_id,)).fetchone()
     if row is None:
@@ -158,14 +259,38 @@ def add_medicine(
     times: list[str],
 ) -> int:
     """Insert a new active medicine and return its ID."""
-    now = datetime.now().isoformat(timespec="seconds")
     clean_name = name.strip()
     if not clean_name:
         raise ValueError("Medicine name is required")
     sorted_times = sorted({normalize_time_str(t) for t in times})
     if not sorted_times:
         raise ValueError("At least one scheduled time is required")
+    norm_start = normalize_time_str(start_time)
 
+    if use_supabase():
+        sb = get_supabase()
+        now = _utc_now_iso()
+        res = (
+            sb.table("medicines")
+            .insert(
+                {
+                    "name": clean_name,
+                    "dosage_note": dosage_note.strip(),
+                    "schedule_type": schedule_type,
+                    "times_per_day": int(times_per_day),
+                    "interval_hours": float(interval_hours),
+                    "start_time": norm_start,
+                    "times_json": json.dumps(sorted_times),
+                    "is_active": True,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            )
+            .execute()
+        )
+        return int(res.data[0]["id"])
+
+    now = _local_now_iso()
     with get_conn() as conn:
         cur = conn.execute(
             """
@@ -181,7 +306,7 @@ def add_medicine(
                 schedule_type,
                 int(times_per_day),
                 float(interval_hours),
-                normalize_time_str(start_time),
+                norm_start,
                 json.dumps(sorted_times),
                 now,
                 now,
@@ -201,14 +326,32 @@ def update_medicine(
     times: list[str],
 ) -> None:
     """Update an existing medicine's details and schedule."""
-    now = datetime.now().isoformat(timespec="seconds")
     clean_name = name.strip()
     if not clean_name:
         raise ValueError("Medicine name is required")
     sorted_times = sorted({normalize_time_str(t) for t in times})
     if not sorted_times:
         raise ValueError("At least one scheduled time is required")
+    norm_start = normalize_time_str(start_time)
 
+    if use_supabase():
+        sb = get_supabase()
+        now = _utc_now_iso()
+        sb.table("medicines").update(
+            {
+                "name": clean_name,
+                "dosage_note": dosage_note.strip(),
+                "schedule_type": schedule_type,
+                "times_per_day": int(times_per_day),
+                "interval_hours": float(interval_hours),
+                "start_time": norm_start,
+                "times_json": json.dumps(sorted_times),
+                "updated_at": now,
+            }
+        ).eq("id", med_id).execute()
+        return
+
+    now = _local_now_iso()
     with get_conn() as conn:
         conn.execute(
             """
@@ -224,7 +367,7 @@ def update_medicine(
                 schedule_type,
                 int(times_per_day),
                 float(interval_hours),
-                normalize_time_str(start_time),
+                norm_start,
                 json.dumps(sorted_times),
                 now,
                 med_id,
@@ -234,7 +377,14 @@ def update_medicine(
 
 def delete_medicine(med_id: int) -> None:
     """Deactivate a medicine so it no longer appears in schedules."""
-    now = datetime.now().isoformat(timespec="seconds")
+    if use_supabase():
+        sb = get_supabase()
+        sb.table("medicines").update(
+            {"is_active": False, "updated_at": _utc_now_iso()}
+        ).eq("id", med_id).execute()
+        return
+
+    now = _local_now_iso()
     with get_conn() as conn:
         conn.execute(
             "UPDATE medicines SET is_active = 0, updated_at = ? WHERE id = ?",
@@ -245,14 +395,21 @@ def delete_medicine(med_id: int) -> None:
 def get_day_schedule(dose_date: str) -> list[dict]:
     """Return all scheduled doses for a date (YYYY-MM-DD), sorted by time."""
     medicines = list_medicines(active_only=True)
-    with get_conn() as conn:
-        log_rows = conn.execute(
-            "SELECT * FROM dose_logs WHERE dose_date = ?",
-            (dose_date,),
-        ).fetchall()
+
+    if use_supabase():
+        sb = get_supabase()
+        res = sb.table("dose_logs").select("*").eq("dose_date", dose_date).execute()
+        log_rows = res.data or []
+    else:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM dose_logs WHERE dose_date = ?",
+                (dose_date,),
+            ).fetchall()
+        log_rows = [dict(r) for r in rows]
 
     logs_map: dict[tuple[int, str], dict] = {
-        (int(r["medicine_id"]), r["scheduled_time"]): dict(r) for r in log_rows
+        (int(r["medicine_id"]), r["scheduled_time"]): r for r in log_rows
     }
 
     schedule: list[dict] = []
@@ -266,7 +423,7 @@ def get_day_schedule(dose_date: str) -> list[dict]:
                     "dosage_note": med["dosage_note"],
                     "dose_date": dose_date,
                     "scheduled_time": sched_time,
-                    "given": bool(log.get("given", 0)),
+                    "given": bool(log.get("given", False)),
                     "given_at": log.get("given_at", ""),
                     "given_by": log.get("given_by", ""),
                     "note": log.get("note", ""),
@@ -285,11 +442,60 @@ def set_dose_given(
     given_by: str = "",
 ) -> None:
     """Idempotently mark or unmark a specific dose as given without duplication."""
-    now = datetime.now().isoformat(timespec="seconds")
-    given_int = 1 if given else 0
     given_at = datetime.now().strftime("%H:%M") if given else ""
     clean_by = given_by.strip() if given else ""
 
+    if use_supabase():
+        sb = get_supabase()
+        now = _utc_now_iso()
+        existing = (
+            sb.table("dose_logs")
+            .select("id")
+            .eq("medicine_id", medicine_id)
+            .eq("dose_date", dose_date)
+            .eq("scheduled_time", scheduled_time)
+            .limit(1)
+            .execute()
+        )
+        if existing.data:
+            sb.table("dose_logs").update(
+                {
+                    "given": bool(given),
+                    "given_at": given_at,
+                    "given_by": clean_by if given else "",
+                    "updated_at": now,
+                }
+            ).eq("id", existing.data[0]["id"]).execute()
+        else:
+            try:
+                sb.table("dose_logs").insert(
+                    {
+                        "medicine_id": medicine_id,
+                        "dose_date": dose_date,
+                        "scheduled_time": scheduled_time,
+                        "given": bool(given),
+                        "given_at": given_at,
+                        "given_by": clean_by,
+                        "note": "",
+                        "updated_at": now,
+                    }
+                ).execute()
+            except Exception:
+                # Concurrent insert hit the unique constraint; update the existing row
+                sb.table("dose_logs").update(
+                    {
+                        "given": bool(given),
+                        "given_at": given_at,
+                        "given_by": clean_by if given else "",
+                        "updated_at": now,
+                    }
+                ).eq("medicine_id", medicine_id).eq("dose_date", dose_date).eq(
+                    "scheduled_time", scheduled_time
+                ).execute()
+        return
+
+    now = _local_now_iso()
+    given_int = 1 if given else 0
     with get_conn() as conn:
         conn.execute(
             """
@@ -316,7 +522,47 @@ def save_dose_note(
     note: str,
 ) -> None:
     """Create or update the note for a specific scheduled dose."""
-    now = datetime.now().isoformat(timespec="seconds")
+    clean_note = note.strip()
+
+    if use_supabase():
+        sb = get_supabase()
+        now = _utc_now_iso()
+        existing = (
+            sb.table("dose_logs")
+            .select("id")
+            .eq("medicine_id", medicine_id)
+            .eq("dose_date", dose_date)
+            .eq("scheduled_time", scheduled_time)
+            .limit(1)
+            .execute()
+        )
+        if existing.data:
+            sb.table("dose_logs").update(
+                {"note": clean_note, "updated_at": now}
+            ).eq("id", existing.data[0]["id"]).execute()
+        else:
+            try:
+                sb.table("dose_logs").insert(
+                    {
+                        "medicine_id": medicine_id,
+                        "dose_date": dose_date,
+                        "scheduled_time": scheduled_time,
+                        "given": False,
+                        "given_at": "",
+                        "given_by": "",
+                        "note": clean_note,
+                        "updated_at": now,
+                    }
+                ).execute()
+            except Exception:
+                sb.table("dose_logs").update(
+                    {"note": clean_note, "updated_at": now}
+                ).eq("medicine_id", medicine_id).eq("dose_date", dose_date).eq(
+                    "scheduled_time", scheduled_time
+                ).execute()
+        return
+
+    now = _local_now_iso()
     with get_conn() as conn:
         conn.execute(
             """
@@ -327,5 +573,5 @@ def save_dose_note(
                 note = excluded.note,
                 updated_at = excluded.updated_at
             """,
-            (medicine_id, dose_date, scheduled_time, note.strip(), now),
+            (medicine_id, dose_date, scheduled_time, clean_note, now),
         )
