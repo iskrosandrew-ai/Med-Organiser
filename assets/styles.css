@@ -42,6 +42,19 @@ textarea {
   font-family: inherit;
 }
 
+button {
+  transition: transform 0.1s ease, background-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+
+button:active {
+  transform: scale(0.95);
+}
+
+[data-dash-is-loading="true"] {
+  opacity: 0.68;
+  pointer-events: none;
+}
+
 /* Login Page */
 .login-page {
   min-height: 100vh;
@@ -234,6 +247,13 @@ textarea {
   border-color: #b7dbd4;
 }
 
+.cal-today-btn-highlight {
+  background: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary-dark);
+  box-shadow: 0 3px 8px rgba(31, 111, 102, 0.25);
+}
+
 .days-strip {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -317,11 +337,53 @@ textarea {
   margin-bottom: 8px;
 }
 
+.day-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .selected-day-title {
   margin: 0;
   font-size: 17px;
   font-weight: 800;
   color: var(--primary-dark);
+}
+
+.day-context-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.day-context-today {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.day-context-past {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.day-context-future {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.all-done-banner {
+  margin-top: 10px;
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
 }
 
 .progress-badge {
@@ -372,21 +434,37 @@ textarea {
   border-color: var(--success-border);
 }
 
+.dose-row-next {
+  border-color: #f59e0b;
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.16);
+  background: #fffdf7;
+}
+
+.next-dose-pill {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
 .check-btn {
-  width: 44px;
-  height: 44px;
-  min-width: 44px;
+  width: 46px;
+  height: 46px;
+  min-width: 46px;
   border-radius: 50%;
   border: 2.5px solid #9ca3af;
   background: #ffffff;
-  color: #ffffff;
-  font-size: 22px;
+  color: #9ca3af;
+  font-size: 20px;
   font-weight: 800;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all 0.15s ease;
 }
 
 .check-btn-given {

@@ -278,6 +278,32 @@ def build_calendar_tab(selected_date_str: str, week_offset: int) -> html.Div:
     given_doses = sum(1 for item in schedule if item["given"])
     pct = int((given_doses / total_doses) * 100) if total_doses > 0 else 0
 
+    is_viewing_today = selected_d == today
+    now_hhmm = datetime.now().strftime("%H:%M")
+    next_dose_key: tuple[int, str] | None = None
+    if is_viewing_today:
+        pending = [item for item in schedule if not item["given"]]
+        if pending:
+            upcoming = [item for item in pending if item["scheduled_time"] >= now_hhmm]
+            target = upcoming[0] if upcoming else pending[0]
+            next_dose_key = (target["medicine_id"], target["scheduled_time"])
+
+    if is_viewing_today:
+        day_context_badge = html.Span("📍 اليوم", className="day-context-badge day-context-today")
+    elif selected_d < today:
+        day_context_badge = html.Span("◀ يوم سابق", className="day-context-badge day-context-past")
+    else:
+        day_context_badge = html.Span("▶ يوم قادم", className="day-context-badge day-context-future")
+
+    all_done_banner = (
+        html.Div(
+            "🎉 تم إعطاء جميع جرعات هذا اليوم بنجاح!",
+            className="all-done-banner",
+        )
+        if (total_doses > 0 and given_doses == total_doses)
+        else None
+    )
+
     if total_doses == 0:
         dose_list_children = [
             html.Div(
@@ -315,9 +341,20 @@ def build_calendar_tab(selected_date_str: str, week_offset: int) -> html.Div:
                     "note": item["note"],
                 }
             )
+            is_next_dose = (
+                next_dose_key is not None
+                and (item["medicine_id"], item["scheduled_time"]) == next_dose_key
+            )
             row_cls = "dose-row dose-row-given" if item["given"] else "dose-row"
+            if is_next_dose:
+                row_cls += " dose-row-next"
             check_cls = "check-btn check-btn-given" if item["given"] else "check-btn"
-            check_icon = "✓" if item["given"] else ""
+            check_icon = "✓" if item["given"] else "○"
+
+            next_badge = None
+            if is_next_dose:
+                next_label = "⏰ مستحقة الآن" if item["scheduled_time"] <= now_hhmm else "⏰ الجرعة القادمة"
+                next_badge = html.Span(next_label, className="next-dose-pill")
 
             status_meta = []
             if item["given"]:
@@ -359,6 +396,7 @@ def build_calendar_tab(selected_date_str: str, week_offset: int) -> html.Div:
                                             dir="ltr",
                                             className="med-name-ltr",
                                         ),
+                                        next_badge,
                                     ],
                                 ),
                                 html.Div(status_meta, className="dose-meta-line")
@@ -408,10 +446,14 @@ def build_calendar_tab(selected_date_str: str, week_offset: int) -> html.Div:
                                 className="cal-nav-btn",
                             ),
                             html.Button(
-                                "اليوم",
+                                "📍 العودة لليوم" if (not is_viewing_today or week_offset != 0) else "📍 اليوم",
                                 id="cal-today-btn",
                                 n_clicks=0,
-                                className="cal-today-btn",
+                                className=(
+                                    "cal-today-btn cal-today-btn-highlight"
+                                    if (not is_viewing_today or week_offset != 0)
+                                    else "cal-today-btn"
+                                ),
                             ),
                             html.Button(
                                 "التالي ›",
@@ -430,9 +472,15 @@ def build_calendar_tab(selected_date_str: str, week_offset: int) -> html.Div:
                     html.Div(
                         className="day-header-top",
                         children=[
-                            html.H2(
-                                format_arabic_date_full(selected_d),
-                                className="selected-day-title",
+                            html.Div(
+                                className="day-title-wrap",
+                                children=[
+                                    html.H2(
+                                        format_arabic_date_full(selected_d),
+                                        className="selected-day-title",
+                                    ),
+                                    day_context_badge,
+                                ],
                             ),
                             html.Span(
                                 f"{given_doses} / {total_doses} جرعات",
@@ -449,6 +497,7 @@ def build_calendar_tab(selected_date_str: str, week_offset: int) -> html.Div:
                             )
                         ],
                     ),
+                    all_done_banner,
                 ],
             ),
             html.Div(dose_list_children, className="dose-list"),
@@ -1196,6 +1245,21 @@ def handle_medicine_card_actions(
             return None, None, (current_refresh or 0) + 1
 
     return no_update, no_update, no_update
+
+
+dash_app.clientside_callback(
+    """
+    function(editMedId) {
+        if (editMedId !== null && editMedId !== undefined) {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return window.dash_clientside.no_update;
+    }
+    """,
+    Output("edit-med-id-store", "data", allow_duplicate=True),
+    Input("edit-med-id-store", "data"),
+    prevent_initial_call=True,
+)
 
 
 if __name__ == "__main__":
