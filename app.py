@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from datetime import date, datetime, timedelta
@@ -18,6 +19,8 @@ APP_PASSWORD = os.getenv("APP_PASSWORD", "Teta2027")
 SECRET_KEY = os.getenv("SECRET_KEY", "teta-habibetna-secret-2027")
 
 db.init_db()
+
+SYNC_INTERVAL_MS = 10_000  # how often each browser checks for changes made by others
 
 ARABIC_WEEKDAYS = {
     0: "الإثنين",
@@ -173,14 +176,20 @@ def build_login_view() -> html.Div:
         ],
     )
 
-
-def build_main_shell(user_name: str, active_tab: str) -> html.Div:
+def build_main_shell(
+    user_name: str,
+    active_tab: str,
+    selected_date: str | None = None,
+    week_offset: int = 0,
+    edit_med_id: int | None = None,
+    delete_confirm_id: int | None = None,
+) -> html.Div:
     """Render the authenticated application shell with header and top tabs."""
     greeting = f"أهلاً {user_name}" if user_name else "متابعة العائلة"
     initial_content = (
-        build_medicines_tab(None, None)
+        build_medicines_tab(edit_med_id, delete_confirm_id)
         if active_tab == "medicines"
-        else build_calendar_tab(date.today().isoformat(), 0)
+        else build_calendar_shell(selected_date or date.today().isoformat(), week_offset or 0)
     )
     return html.Div(
         className="app-shell",
@@ -232,7 +241,6 @@ def build_main_shell(user_name: str, active_tab: str) -> html.Div:
             ),
         ],
     )
-
 
 def build_calendar_tab(selected_date_str: str, week_offset: int) -> html.Div:
     """Render the Bible verse banner, clickable calendar bar, and day dose rows."""
@@ -504,22 +512,56 @@ def build_calendar_tab(selected_date_str: str, week_offset: int) -> html.Div:
         ],
     )
 
+def build_calendar_shell(selected_date_str: str, week_offset: int) -> html.Div:
+    """Container whose children are refreshed by the calendar callback (live sync)."""
+    return html.Div(
+        id="calendar-content",
+        children=build_calendar_tab(selected_date_str, week_offset),
+    )
 
-def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) -> html.Div:
-    """Render the medicine management tab (add/edit form + existing medicines list)."""
-    editing_med = db.get_medicine(edit_med_id) if edit_med_id else None
 
-    default_name = editing_med["name"] if editing_med else ""
-    default_dosage = editing_med["dosage_note"] if editing_med else ""
-    default_mode = editing_med["schedule_type"] if editing_med else "interval"
-    default_tpd = editing_med["times_per_day"] if editing_med else 3
-    default_interval = editing_med["interval_hours"] if editing_med else 8
-    default_start = editing_med["start_time"] if editing_med else "08:00"
-    default_specific = ", ".join(editing_med["times"]) if editing_med else "08:00, 14:00, 21:00"
+def _form_defaults(med: dict | None) -> dict:
+    """Values shown in the add/edit form (empty form when `med` is None)."""
+    if med:
+        return {
+            "title": f"تعديل الدواء: {med['name']}",
+            "name": med["name"],
+            "dosage": med.get("dosage_note") or "",
+            "mode": med["schedule_type"],
+            "tpd": med["times_per_day"],
+            "interval": med["interval_hours"],
+            "start": med["start_time"],
+            "specific": ", ".join(med["times"]),
+            "save_label": "💾 حفظ التعديلات",
+            "cancel_style": {"display": "inline-block"},
+        }
+    return {
+        "title": "إضافة دواء جديد",
+        "name": "",
+        "dosage": "",
+        "mode": "interval",
+        "tpd": 3,
+        "interval": 8,
+        "start": "08:00",
+        "specific": "08:00, 14:00, 21:00",
+        "save_label": "➕ إضافة الدواء",
+        "cancel_style": {"display": "none"},
+    }
 
-    form_title = f"تعديل الدواء: {editing_med['name']}" if editing_med else "إضافة دواء جديد"
 
-    medicines = db.list_medicines(active_only=True)
+def _get_medicine_safe(med_id: int | None) -> dict | None:
+    if not med_id:
+        return None
+    try:
+        return db.get_medicine(int(med_id))
+    except Exception:
+        return None
+
+
+def build_medicine_form(editing_med: dict | None) -> html.Div:
+    """The add/edit form. Built ONCE per visit to the tab and never re-rendered by
+    live sync, so nothing the user is typing can be wiped out."""
+    d = _form_defaults(editing_med)
     db_warning = (
         html.Div(
             "⚠️ تنبيه: لم يتم ربط متغيرات Supabase على Vercel بعد (يتم الحفظ مؤقتاً فقط). تأكد من إضافة SUPABASE_URL و SUPABASE_KEY ثم عمل Redeploy.",
@@ -528,6 +570,157 @@ def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) 
         if (os.getenv("VERCEL") and not db.use_supabase())
         else None
     )
+    return html.Div(
+        className="form-card",
+        children=[
+            db_warning,
+            html.H2(d["title"], id="med-form-title", className="section-title"),
+            html.Div(
+                className="form-group",
+                children=[
+                    html.Label("اسم الدواء (بالإنجليزي أو العربي)", className="form-label"),
+                    dcc.Input(
+                        id="med-name-input",
+                        type="text",
+                        value=d["name"],
+                        placeholder="مثال: Panadol Extra",
+                        className="text-input",
+                    ),
+                ],
+            ),
+            html.Div(
+                className="form-group",
+                children=[
+                    html.Label("تفاصيل الجرعة (اختياري)", className="form-label"),
+                    dcc.Input(
+                        id="med-dosage-input",
+                        type="text",
+                        value=d["dosage"],
+                        placeholder="مثال: قرص واحد بعد الأكل",
+                        className="text-input",
+                    ),
+                ],
+            ),
+            html.Div(
+                className="form-group",
+                children=[
+                    html.Label("نظام المواعيد", className="form-label"),
+                    dcc.RadioItems(
+                        id="med-mode-radio",
+                        options=[
+                            {"label": " كل عدة ساعات (تلقائي)", "value": "interval"},
+                            {"label": " أوقات محددة باليوم", "value": "specific"},
+                        ],
+                        value=d["mode"],
+                        className="radio-group",
+                        inputClassName="radio-input",
+                        labelClassName="radio-label",
+                    ),
+                ],
+            ),
+            html.Div(
+                id="interval-fields-wrap",
+                style={"display": "block" if d["mode"] == "interval" else "none"},
+                children=[
+                    html.Div(
+                        className="form-grid-3",
+                        children=[
+                            html.Div(
+                                className="form-group",
+                                children=[
+                                    html.Label("عدد المرات باليوم", className="form-label"),
+                                    dcc.Input(
+                                        id="med-tpd-input",
+                                        type="number",
+                                        min=1,
+                                        max=24,
+                                        step=1,
+                                        value=d["tpd"],
+                                        className="text-input",
+                                    ),
+                                ],
+                            ),
+                            html.Div(
+                                className="form-group",
+                                children=[
+                                    html.Label("كل كام ساعة", className="form-label"),
+                                    dcc.Input(
+                                        id="med-interval-input",
+                                        type="number",
+                                        min=1,
+                                        max=24,
+                                        step=0.5,
+                                        value=d["interval"],
+                                        className="text-input",
+                                    ),
+                                ],
+                            ),
+                            html.Div(
+                                className="form-group",
+                                children=[
+                                    html.Label("يبدأ من الساعة", className="form-label"),
+                                    dcc.Input(
+                                        id="med-start-input",
+                                        type="text",
+                                        value=d["start"],
+                                        placeholder="08:00",
+                                        className="text-input",
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+            html.Div(
+                id="specific-fields-wrap",
+                style={"display": "block" if d["mode"] == "specific" else "none"},
+                children=[
+                    html.Div(
+                        className="form-group",
+                        children=[
+                            html.Label(
+                                "أوقات الجرعات (بصيغة 24 ساعة مفصولة بفاصلة، مثال: 08:00, 14:00, 21:00)",
+                                className="form-label",
+                            ),
+                            dcc.Input(
+                                id="med-specific-input",
+                                type="text",
+                                value=d["specific"],
+                                placeholder="08:00, 14:00, 21:00",
+                                className="text-input",
+                            ),
+                        ],
+                    )
+                ],
+            ),
+            html.Div(id="med-times-preview", className="times-preview-box"),
+            html.Div(id="med-form-feedback", className="form-feedback"),
+            html.Div(
+                className="form-actions",
+                children=[
+                    html.Button(
+                        d["save_label"],
+                        id="med-save-btn",
+                        n_clicks=0,
+                        className="btn btn-primary",
+                    ),
+                    html.Button(
+                        "إلغاء التعديل",
+                        id="med-cancel-edit-btn",
+                        n_clicks=0,
+                        className="btn btn-secondary",
+                        style=d["cancel_style"],
+                    ),
+                ],
+            ),
+        ],
+    )
+
+
+def build_medicine_list(delete_confirm_id: int | None, edit_med_id: int | None = None) -> html.Div:
+    """The list of current medicines. Safe to re-render at any time (live sync)."""
+    medicines = db.list_medicines(active_only=True)
     med_cards = []
     if not medicines:
         med_cards.append(
@@ -542,6 +735,7 @@ def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) 
     else:
         for med in medicines:
             is_confirming = delete_confirm_id == med["id"]
+            is_editing = edit_med_id is not None and edit_med_id == med["id"]
             times_badges = [
                 html.Span(format_time_ar(t), className="time-chip") for t in med["times"]
             ]
@@ -587,7 +781,8 @@ def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) 
 
             med_cards.append(
                 html.Div(
-                    className="med-card",
+                    className="med-card med-card-editing" if is_editing else "med-card",
+                    style={"border": "2px solid #1f6f66"} if is_editing else None,
                     children=[
                         html.Div(
                             className="med-card-header",
@@ -610,159 +805,25 @@ def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) 
             )
 
     return html.Div(
-        className="medicines-tab",
         children=[
-            html.Div(
-                className="form-card",
-                children=[
-                    db_warning,
-                    html.H2(form_title, className="section-title"),
-                    html.Div(
-                        className="form-group",
-                        children=[
-                            html.Label("اسم الدواء (بالإنجليزي أو العربي)", className="form-label"),
-                            dcc.Input(
-                                id="med-name-input",
-                                type="text",
-                                value=default_name,
-                                placeholder="مثال: Panadol Extra",
-                                className="text-input",
-                            ),
-                        ],
-                    ),
-                    html.Div(
-                        className="form-group",
-                        children=[
-                            html.Label("تفاصيل الجرعة (اختياري)", className="form-label"),
-                            dcc.Input(
-                                id="med-dosage-input",
-                                type="text",
-                                value=default_dosage,
-                                placeholder="مثال: قرص واحد بعد الأكل",
-                                className="text-input",
-                            ),
-                        ],
-                    ),
-                    html.Div(
-                        className="form-group",
-                        children=[
-                            html.Label("نظام المواعيد", className="form-label"),
-                            dcc.RadioItems(
-                                id="med-mode-radio",
-                                options=[
-                                    {"label": " كل عدة ساعات (تلقائي)", "value": "interval"},
-                                    {"label": " أوقات محددة باليوم", "value": "specific"},
-                                ],
-                                value=default_mode,
-                                className="radio-group",
-                                inputClassName="radio-input",
-                                labelClassName="radio-label",
-                            ),
-                        ],
-                    ),
-                    html.Div(
-                        id="interval-fields-wrap",
-                        style={"display": "block" if default_mode == "interval" else "none"},
-                        children=[
-                            html.Div(
-                                className="form-grid-3",
-                                children=[
-                                    html.Div(
-                                        className="form-group",
-                                        children=[
-                                            html.Label("عدد المرات باليوم", className="form-label"),
-                                            dcc.Input(
-                                                id="med-tpd-input",
-                                                type="number",
-                                                min=1,
-                                                max=24,
-                                                step=1,
-                                                value=default_tpd,
-                                                className="text-input",
-                                            ),
-                                        ],
-                                    ),
-                                    html.Div(
-                                        className="form-group",
-                                        children=[
-                                            html.Label("كل كام ساعة", className="form-label"),
-                                            dcc.Input(
-                                                id="med-interval-input",
-                                                type="number",
-                                                min=1,
-                                                max=24,
-                                                step=0.5,
-                                                value=default_interval,
-                                                className="text-input",
-                                            ),
-                                        ],
-                                    ),
-                                    html.Div(
-                                        className="form-group",
-                                        children=[
-                                            html.Label("يبدأ من الساعة", className="form-label"),
-                                            dcc.Input(
-                                                id="med-start-input",
-                                                type="text",
-                                                value=default_start,
-                                                placeholder="08:00",
-                                                className="text-input",
-                                            ),
-                                        ],
-                                    ),
-                                ],
-                            ),
-                        ],
-                    ),
-                    html.Div(
-                        id="specific-fields-wrap",
-                        style={"display": "block" if default_mode == "specific" else "none"},
-                        children=[
-                            html.Div(
-                                className="form-group",
-                                children=[
-                                    html.Label(
-                                        "أوقات الجرعات (بصيغة 24 ساعة مفصولة بفاصلة، مثال: 08:00, 14:00, 21:00)",
-                                        className="form-label",
-                                    ),
-                                    dcc.Input(
-                                        id="med-specific-input",
-                                        type="text",
-                                        value=default_specific,
-                                        placeholder="08:00, 14:00, 21:00",
-                                        className="text-input",
-                                    ),
-                                ],
-                            )
-                        ],
-                    ),
-                    html.Div(id="med-times-preview", className="times-preview-box"),
-                    html.Div(id="med-form-feedback", className="form-feedback"),
-                    html.Div(
-                        className="form-actions",
-                        children=[
-                            html.Button(
-                                "💾 حفظ التعديلات" if editing_med else "➕ إضافة الدواء",
-                                id="med-save-btn",
-                                n_clicks=0,
-                                className="btn btn-primary",
-                            ),
-                            html.Button(
-                                "إلغاء التعديل",
-                                id="med-cancel-edit-btn",
-                                n_clicks=0,
-                                className="btn btn-secondary",
-                                style={"display": "inline-block" if editing_med else "none"},
-                            ),
-                        ],
-                    ),
-                ],
-            ),
             html.H2(f"الأدوية الحالية ({len(medicines)})", className="section-title list-title"),
             html.Div(med_cards, className="med-cards-list"),
-        ],
+        ]
     )
 
+
+def build_medicines_tab(edit_med_id: int | None, delete_confirm_id: int | None) -> html.Div:
+    """Medicines tab = static form + a list container that live sync refreshes."""
+    return html.Div(
+        className="medicines-tab",
+        children=[
+            build_medicine_form(_get_medicine_safe(edit_med_id)),
+            html.Div(
+                id="med-list-container",
+                children=build_medicine_list(delete_confirm_id, edit_med_id),
+            ),
+        ],
+    )
 
 dash_app.layout = html.Div(
     children=[
@@ -774,7 +835,14 @@ dash_app.layout = html.Div(
         dcc.Store(id="note-modal-target", storage_type="memory", data=None),
         dcc.Store(id="edit-med-id-store", storage_type="memory", data=None),
         dcc.Store(id="delete-confirm-id-store", storage_type="memory", data=None),
-        dcc.Interval(id="auto-refresh-interval", interval=15_000, n_intervals=0),
+        # Live-sync plumbing: the interval only *checks* for changes; the content is
+        # re-rendered only when the data really changed (see poll_for_remote_changes).
+        dcc.Store(id="sync-trigger-store", storage_type="memory", data=0),
+        dcc.Store(id="calendar-fp-store", storage_type="memory", data=None),
+        dcc.Store(id="meds-fp-store", storage_type="memory", data=None),
+        dcc.Store(id="form-reset-store", storage_type="memory", data=0),
+        dcc.Store(id="scroll-dummy-store", storage_type="memory", data=None),
+        dcc.Interval(id="auto-refresh-interval", interval=SYNC_INTERVAL_MS, n_intervals=0),
         html.Div(id="app-root"),
         html.Div(
             id="note-modal-backdrop",
@@ -815,7 +883,6 @@ dash_app.layout = html.Div(
     ]
 )
 
-
 # ---------------------------------------------------------------------------
 # Auth & Navigation Callbacks
 # ---------------------------------------------------------------------------
@@ -825,12 +892,23 @@ dash_app.layout = html.Div(
     Output("app-root", "children"),
     Input("auth-store", "data"),
     Input("active-tab-store", "data"),
+    State("selected-date-store", "data"),
+    State("week-offset-store", "data"),
+    State("edit-med-id-store", "data"),
+    State("delete-confirm-id-store", "data"),
 )
-def render_root(auth_data, active_tab):
+def render_root(auth_data, active_tab, selected_date, week_offset, edit_med_id, delete_confirm_id):
     """Render login screen or main authenticated shell."""
     if not auth_data or not auth_data.get("authenticated"):
         return build_login_view()
-    return build_main_shell(auth_data.get("user_name", ""), active_tab or "calendar")
+    return build_main_shell(
+        auth_data.get("user_name", ""),
+        active_tab or "calendar",
+        selected_date,
+        week_offset or 0,
+        edit_med_id,
+        delete_confirm_id,
+    )
 
 
 @dash_app.callback(
@@ -890,38 +968,127 @@ def goto_medicines_from_empty(n_clicks_list):
         return "medicines"
     return no_update
 
+# ---------------------------------------------------------------------------
+# Tab Content Rendering + Live Sync between users
+# ---------------------------------------------------------------------------
+#
+# How it works:
+#   * Every browser polls every SYNC_INTERVAL_MS, but the poll only computes a tiny
+#     fingerprint (hash) of what the current tab shows and compares it with the
+#     fingerprint of what is already on screen. Nothing changed -> nothing happens.
+#   * If somebody else changed the data, the poll bumps `sync-trigger-store`, which
+#     re-renders ONLY the read-only parts (the calendar, or the medicines list).
+#   * The add/edit form is not part of any re-rendered area, so typing is never lost.
 
-# ---------------------------------------------------------------------------
-# Tab Content Rendering
-# ---------------------------------------------------------------------------
+
+def view_fingerprint(kind: str, selected_date: str | None = None) -> str:
+    """Short hash of the data behind a view; changes only when the data changes."""
+    if kind == "medicines":
+        payload = db.list_medicines(active_only=True)
+    else:
+        payload = [
+            db.get_day_schedule(selected_date or date.today().isoformat()),
+            datetime.now().strftime("%H:%M"),  # keeps the "next dose" highlight current
+        ]
+    return hashlib.md5(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
 @dash_app.callback(
-    Output("tab-content-container", "children"),
-    Input("active-tab-store", "data"),
+    Output("calendar-content", "children"),
+    Output("calendar-fp-store", "data"),
     Input("selected-date-store", "data"),
     Input("week-offset-store", "data"),
     Input("refresh-trigger", "data"),
-    Input("edit-med-id-store", "data"),
-    Input("delete-confirm-id-store", "data"),
+    Input("sync-trigger-store", "data"),
     Input("auth-store", "data"),
 )
-def render_active_tab(
-    active_tab,
-    selected_date,
-    week_offset,
-    _refresh,
-    edit_med_id,
-    delete_confirm_id,
-    auth_data,
+def render_calendar(selected_date, week_offset, _refresh, _sync, auth_data):
+    """Re-render the calendar (read-only area, safe to refresh at any time)."""
+    if not auth_data or not auth_data.get("authenticated"):
+        return no_update, no_update
+    selected = selected_date or date.today().isoformat()
+    fingerprint = view_fingerprint("calendar", selected)  # taken BEFORE reading data
+    return build_calendar_tab(selected, week_offset or 0), fingerprint
+
+
+@dash_app.callback(
+    Output("med-list-container", "children"),
+    Output("meds-fp-store", "data"),
+    Input("refresh-trigger", "data"),
+    Input("sync-trigger-store", "data"),
+    Input("delete-confirm-id-store", "data"),
+    Input("edit-med-id-store", "data"),
+    Input("auth-store", "data"),
+)
+def render_medicine_list(_refresh, _sync, delete_confirm_id, edit_med_id, auth_data):
+    """Re-render only the medicines list; the form above it is left untouched."""
+    if not auth_data or not auth_data.get("authenticated"):
+        return no_update, no_update
+    fingerprint = view_fingerprint("medicines")
+    return build_medicine_list(delete_confirm_id, edit_med_id), fingerprint
+
+
+@dash_app.callback(
+    Output("sync-trigger-store", "data"),
+    Input("auto-refresh-interval", "n_intervals"),
+    State("auth-store", "data"),
+    State("active-tab-store", "data"),
+    State("selected-date-store", "data"),
+    State("calendar-fp-store", "data"),
+    State("meds-fp-store", "data"),
+    State("sync-trigger-store", "data"),
+    prevent_initial_call=True,
+)
+def poll_for_remote_changes(
+    _n, auth_data, active_tab, selected_date, calendar_fp, meds_fp, sync_counter
 ):
-    """Render the currently selected tab content."""
+    """Cheap change check; only triggers a re-render when the data really changed."""
     if not auth_data or not auth_data.get("authenticated"):
         return no_update
-    if active_tab == "medicines":
-        return build_medicines_tab(edit_med_id, delete_confirm_id)
-    return build_calendar_tab(selected_date or date.today().isoformat(), week_offset or 0)
+    kind = "medicines" if active_tab == "medicines" else "calendar"
+    on_screen_fp = meds_fp if kind == "medicines" else calendar_fp
+    try:
+        current_fp = view_fingerprint(kind, selected_date)
+    except Exception:
+        return no_update  # temporary DB hiccup: try again at the next tick
+    if current_fp == on_screen_fp:
+        return no_update
+    return (sync_counter or 0) + 1
 
+
+@dash_app.callback(
+    Output("med-form-title", "children"),
+    Output("med-name-input", "value"),
+    Output("med-dosage-input", "value"),
+    Output("med-mode-radio", "value"),
+    Output("med-tpd-input", "value"),
+    Output("med-interval-input", "value"),
+    Output("med-start-input", "value"),
+    Output("med-specific-input", "value"),
+    Output("med-save-btn", "children"),
+    Output("med-cancel-edit-btn", "style"),
+    Output("med-form-feedback", "children", allow_duplicate=True),
+    Input("edit-med-id-store", "data"),
+    Input("form-reset-store", "data"),
+    prevent_initial_call=True,
+)
+def load_medicine_form(edit_med_id, _reset):
+    """Fill the form when ✏️ is clicked, and clear it after save/cancel/delete."""
+    med = _get_medicine_safe(edit_med_id)
+    d = _form_defaults(med)
+    return (
+        d["title"],
+        d["name"],
+        d["dosage"],
+        d["mode"],
+        d["tpd"],
+        d["interval"],
+        d["start"],
+        d["specific"],
+        d["save_label"],
+        d["cancel_style"],
+        "" if med else no_update,
+    )
 
 # ---------------------------------------------------------------------------
 # Calendar Navigation & Dose Actions
@@ -1095,11 +1262,11 @@ def update_schedule_preview(mode, tpd, interval_h, start_time, specific_raw):
 
     return interval_style, specific_style, preview
 
-
 @dash_app.callback(
     Output("med-form-feedback", "children"),
     Output("edit-med-id-store", "data"),
     Output("refresh-trigger", "data", allow_duplicate=True),
+    Output("form-reset-store", "data"),
     Input("med-save-btn", "n_clicks"),
     Input("med-cancel-edit-btn", "n_clicks"),
     State("edit-med-id-store", "data"),
@@ -1111,6 +1278,7 @@ def update_schedule_preview(mode, tpd, interval_h, start_time, specific_raw):
     State("med-start-input", "value"),
     State("med-specific-input", "value"),
     State("refresh-trigger", "data"),
+    State("form-reset-store", "data"),
     prevent_initial_call=True,
 )
 def handle_save_medicine(
@@ -1125,18 +1293,27 @@ def handle_save_medicine(
     start_time,
     specific_raw,
     current_refresh,
+    reset_counter,
 ):
     """Add a new medicine or save edits to an existing medicine."""
     triggered = ctx.triggered_id
+    next_refresh = (current_refresh or 0) + 1
+    next_reset = (reset_counter or 0) + 1
+
     if triggered == "med-cancel-edit-btn":
-        return "", None, (current_refresh or 0) + 1
+        return "", None, next_refresh, next_reset
 
     if triggered != "med-save-btn":
-        return no_update, no_update, no_update
+        return no_update, no_update, no_update, no_update
 
     clean_name = (name or "").strip()
     if not clean_name:
-        return html.Span("من فضلك اكتب اسم الدواء.", className="error-msg"), no_update, no_update
+        return (
+            html.Span("من فضلك اكتب اسم الدواء.", className="error-msg"),
+            no_update,
+            no_update,
+            no_update,
+        )
 
     try:
         if mode == "interval":
@@ -1145,7 +1322,6 @@ def handle_save_medicine(
             start_val = db.normalize_time_str(str(start_time or "08:00"))
             times = db.compute_interval_times(tpd_val, interval_val, start_val)
         else:
-            tpd_val = 1
             interval_val = 24.0
             start_val = "08:00"
             times = db.parse_specific_times(str(specific_raw or ""))
@@ -1153,6 +1329,7 @@ def handle_save_medicine(
     except Exception:
         return (
             html.Span("يرجى مراجعة صيغة الأوقات (مثال: 08:00).", className="error-msg"),
+            no_update,
             no_update,
             no_update,
         )
@@ -1174,11 +1351,13 @@ def handle_save_medicine(
                 html.Span(f"تعذر حفظ التعديلات: {exc}", className="error-msg"),
                 no_update,
                 no_update,
+                no_update,
             )
         return (
             html.Span("تم حفظ تعديلات الدواء بنجاح ✓", className="success-msg"),
             None,
-            (current_refresh or 0) + 1,
+            next_refresh,
+            next_reset,
         )
 
     try:
@@ -1196,13 +1375,14 @@ def handle_save_medicine(
             html.Span(f"تعذر إضافة الدواء: {exc}", className="error-msg"),
             no_update,
             no_update,
+            no_update,
         )
     return (
         html.Span("تمت إضافة الدواء بنجاح ✓", className="success-msg"),
         None,
-        (current_refresh or 0) + 1,
+        next_refresh,
+        next_reset,
     )
-
 
 @dash_app.callback(
     Output("edit-med-id-store", "data", allow_duplicate=True),
@@ -1213,6 +1393,7 @@ def handle_save_medicine(
     Input({"type": "med-delete-confirm-btn", "id": ALL}, "n_clicks"),
     Input({"type": "med-delete-cancel-btn", "id": ALL}, "n_clicks"),
     State("refresh-trigger", "data"),
+    State("edit-med-id-store", "data"),
     prevent_initial_call=True,
 )
 def handle_medicine_card_actions(
@@ -1221,6 +1402,7 @@ def handle_medicine_card_actions(
     confirm_clicks,
     cancel_del_clicks,
     current_refresh,
+    current_edit_id,
 ):
     """Handle Edit, Delete, Confirm Delete, and Cancel Delete on medicine cards."""
     triggered = ctx.triggered_id
@@ -1240,10 +1422,11 @@ def handle_medicine_card_actions(
 
         if action_type == "med-delete-confirm-btn" and any(c for c in (confirm_clicks or []) if c):
             db.delete_medicine(med_id)
-            return None, None, (current_refresh or 0) + 1
+            # Only leave edit mode if the medicine being edited is the one deleted.
+            edit_value = None if current_edit_id == med_id else no_update
+            return edit_value, None, (current_refresh or 0) + 1
 
     return no_update, no_update, no_update
-
 
 dash_app.clientside_callback(
     """
@@ -1254,7 +1437,7 @@ dash_app.clientside_callback(
         return window.dash_clientside.no_update;
     }
     """,
-    Output("edit-med-id-store", "data", allow_duplicate=True),
+    Output("scroll-dummy-store", "data"),
     Input("edit-med-id-store", "data"),
     prevent_initial_call=True,
 )
